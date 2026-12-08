@@ -1,0 +1,425 @@
+
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Face ID Manager</title>
+
+<script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;background:#0b1020;color:#eef2ff;
+ font-family:Tahoma,Arial,sans-serif;padding:18px;
+}
+.container{max-width:850px;margin:auto}
+header{text-align:center;padding:20px}
+h1{color:#8b9cff}
+.card{
+ background:#151d32;border:1px solid #293550;
+ border-radius:17px;padding:18px;margin:15px 0;
+}
+h3{margin-top:0;color:#aab8ff}
+input,textarea,button{
+ width:100%;padding:13px;margin:7px 0;
+ border-radius:10px;border:1px solid #34425e;
+ background:#0d1528;color:white;font-size:15px;
+}
+button{background:#5865e8;border:none;cursor:pointer}
+button:disabled{opacity:.5}
+button.secondary{background:#303e59}
+button.danger{background:#a83d50}
+video{
+ width:100%;max-height:350px;background:#050914;
+ border-radius:12px;transform:scaleX(-1);
+}
+.status{color:#9eafff;font-size:13px;margin-top:10px}
+.person,.record{
+ background:#202c45;padding:12px;border-radius:10px;
+ margin:8px 0;overflow-wrap:anywhere;
+}
+.person button{width:auto;padding:8px 15px}
+.result{
+ text-align:center;padding:18px;background:#202c45;
+ border-radius:12px;margin-top:12px;
+}
+.small{font-size:12px;color:#aab4ca}
+</style>
+</head>
+
+<body>
+<div class="container">
+
+<header>
+<h1>FACE ID MANAGER</h1>
+<p>سیستم مدیریت و شناسایی چهره</p>
+<div class="status" id="modelStatus">در حال بارگذاری مدل هوش مصنوعی...</div>
+</header>
+
+<div class="card">
+<h3>📷 دوربین</h3>
+<video id="video" autoplay muted playsinline></video>
+<button id="cameraBtn" onclick="startCamera()">فعال‌سازی دوربین</button>
+<button class="secondary" onclick="stopCamera()">خاموش کردن دوربین</button>
+<div class="status" id="cameraStatus">دوربین غیرفعال است.</div>
+</div>
+
+<div class="card">
+<h3>👤 ثبت فرد جدید</h3>
+<p class="small">ابتدا رضایت فرد را برای ثبت اطلاعات و چهره دریافت کن.</p>
+<input id="firstName" placeholder="نام">
+<input id="lastName" placeholder="نام خانوادگی">
+<input id="age" type="number" placeholder="سن (اختیاری)">
+<textarea id="notes" placeholder="توضیحات بیشتر"></textarea>
+<button onclick="registerPerson()">ثبت چهره و اطلاعات</button>
+<div id="registerStatus" class="status"></div>
+</div>
+
+<div class="card">
+<h3>🔍 شناسایی چهره</h3>
+<button id="recognizeBtn" onclick="toggleRecognition()" disabled>
+شروع شناسایی
+</button>
+<div id="result" class="result">
+هنوز فردی شناسایی نشده است.
+</div>
+</div>
+
+<div class="card">
+<h3>👥 افراد ثبت‌شده</h3>
+<div id="peopleList"></div>
+</div>
+
+<div class="card">
+<h3>📚 تاریخچه شناسایی</h3>
+<button class="secondary" onclick="exportHistory()">خروجی تاریخچه (JSON)</button>
+<button class="danger" onclick="clearHistory()">پاک کردن تاریخچه</button>
+<div id="historyList"></div>
+</div>
+
+<div class="card">
+<h3>⚙️ اطلاعات سیستم</h3>
+<p class="small">اطلاعات افراد و تاریخچه در حافظه محلی مرورگر ذخیره می‌شوند.</p>
+<button class="danger" onclick="clearAll()">حذف تمام اطلاعات ذخیره‌شده</button>
+</div>
+
+</div>
+
+<script>
+const MODEL_URL =
+"https://raw.githubusercontent.com/justadudewhohacks/face-api.js/master/weights";
+
+const video = document.getElementById("video");
+
+let modelsReady = false;
+let stream = null;
+let recognizing = false;
+let recognitionLoop = false;
+let people = JSON.parse(localStorage.getItem("fid_people") || "[]");
+let history = JSON.parse(localStorage.getItem("fid_history") || "[]");
+let lastRecognized = "";
+let lastRecognizedAt = 0;
+
+function saveData(){
+ localStorage.setItem("fid_people",JSON.stringify(people));
+ localStorage.setItem("fid_history",JSON.stringify(history));
+}
+
+async function loadModels(){
+ try{
+  await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+  await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
+  await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
+
+  modelsReady=true;
+  document.getElementById("modelStatus").textContent=
+  "مدل‌های هوش مصنوعی آماده هستند ✓";
+
+  document.getElementById("recognizeBtn").disabled=false;
+ }catch(e){
+  document.getElementById("modelStatus").textContent=
+  "خطا در بارگذاری مدل‌ها؛ اتصال اینترنت را بررسی کن.";
+  console.error(e);
+ }
+}
+
+async function startCamera(){
+ try{
+  if(!modelsReady) throw new Error("مدل‌ها هنوز آماده نیستند.");
+
+  stream=await navigator.mediaDevices.getUserMedia({
+   video:{facingMode:"user"},
+   audio:false
+  });
+
+  video.srcObject=stream;
+  await video.play();
+
+  document.getElementById("cameraStatus").textContent=
+  "دوربین فعال است ✓";
+ }catch(e){
+  alert("خطا در دسترسی به دوربین: "+e.message);
+ }
+}
+
+function stopCamera(){
+ stopRecognition();
+
+ if(stream){
+  stream.getTracks().forEach(t=>t.stop());
+  stream=null;
+ }
+ video.srcObject=null;
+ document.getElementById("cameraStatus").textContent=
+ "دوربین خاموش است.";
+}
+
+async function getDescriptor(){
+ if(!stream) throw new Error("ابتدا دوربین را روشن کن.");
+
+ const detection=await faceapi
+  .detectSingleFace(video,new faceapi.TinyFaceDetectorOptions({
+   inputSize:320,
+   scoreThreshold:0.5
+  }))
+  .withFaceLandmarks()
+  .withFaceDescriptor();
+
+ if(!detection) throw new Error("چهره‌ای پیدا نشد.");
+
+ return Array.from(detection.descriptor);
+}
+
+async function registerPerson(){
+ try{
+  const first=document.getElementById("firstName").value.trim();
+  const last=document.getElementById("lastName").value.trim();
+  const age=document.getElementById("age").value;
+  const notes=document.getElementById("notes").value.trim();
+
+  if(!first || !last){
+   alert("نام و نام خانوادگی را وارد کن.");
+   return;
+  }
+
+  if(!stream){
+   alert("ابتدا دوربین را فعال کن.");
+   return;
+  }
+
+  document.getElementById("registerStatus").textContent=
+  "در حال ثبت چهره...";
+
+  const descriptor=await getDescriptor();
+
+  people.push({
+   id:Date.now(),
+   firstName:first,
+   lastName:last,
+   age:age,
+   notes:notes,
+   descriptor:descriptor,
+   created:new Date().toISOString()
+  });
+
+  saveData();
+  renderPeople();
+
+  document.getElementById("registerStatus").textContent=
+  "فرد با موفقیت ثبت شد ✓";
+
+  document.getElementById("firstName").value="";
+  document.getElementById("lastName").value="";
+  document.getElementById("age").value="";
+  document.getElementById("notes").value="";
+
+ }catch(e){
+  document.getElementById("registerStatus").textContent=e.message;
+ }
+}
+
+function toggleRecognition(){
+ if(recognizing){
+  stopRecognition();
+ }else{
+  startRecognition();
+ }
+}
+
+function stopRecognition(){
+ recognizing=false;
+ document.getElementById("recognizeBtn").textContent="شروع شناسایی";
+}
+
+async function startRecognition(){
+ if(!stream){
+  alert("ابتدا دوربین را فعال کن.");
+  return;
+ }
+
+ if(people.length===0){
+  alert("هنوز هیچ فردی ثبت نشده است.");
+  return;
+ }
+
+ recognizing=true;
+ document.getElementById("recognizeBtn").textContent="توقف شناسایی";
+
+ if(recognitionLoop) return;
+ recognitionLoop=true;
+
+ while(recognizing){
+  try{
+   const descriptor=await getDescriptor();
+   let bestMatch=null;
+   let bestDistance=Infinity;
+
+   for(const person of people){
+    const distance=faceapi.euclideanDistance(
+     descriptor,person.descriptor
+    );
+
+    if(distance<bestDistance){
+     bestDistance=distance;
+     bestMatch=person;
+    }
+   }
+
+   if(bestMatch && bestDistance<0.48){
+    showMatch(bestMatch,bestDistance);
+   }else{
+    document.getElementById("result").innerHTML=
+    "❓ فرد ناشناس<br><br>اطلاعاتی مطابق چهره پیدا نشد.";
+   }
+
+  }catch(e){
+   if(recognizing){
+    document.getElementById("result").textContent=
+    "چهره‌ای در تصویر پیدا نشد.";
+   }
+  }
+
+  await new Promise(resolve=>setTimeout(resolve,1200));
+ }
+
+ recognitionLoop=false;
+}
+
+function showMatch(person,distance){
+ const now=Date.now();
+ const fullName=person.firstName+" "+person.lastName;
+
+ document.getElementById("result").innerHTML=`
+ <h2>✓ ${escapeHTML(fullName)}</h2>
+ <p>سن: ${escapeHTML(person.age || "ثبت نشده")}</p>
+ <p>توضیحات: ${escapeHTML(person.notes || "ندارد")}</p>
+ <p class="small">میزان فاصله تطبیق: ${distance.toFixed(3)}</p>
+ `;
+
+ // جلوگیری از ثبت چندباره یک شناسایی در فاصله کوتاه
+ if(lastRecognized!==person.id || now-lastRecognizedAt>30000){
+  history.unshift({
+   name:fullName,
+   personId:person.id,
+   time:new Date().toLocaleString("fa-IR")
+  });
+
+  if(history.length>300) history.length=300;
+
+  lastRecognized=person.id;
+  lastRecognizedAt=now;
+
+  saveData();
+  renderHistory();
+ }
+}
+
+function renderPeople(){
+ const box=document.getElementById("peopleList");
+
+ if(!people.length){
+  box.innerHTML="<p>هنوز فردی ثبت نشده است.</p>";
+  return;
+ }
+
+ box.innerHTML=people.map(p=>`
+ <div class="person">
+  <strong>${escapeHTML(p.firstName+" "+p.lastName)}</strong>
+  <p class="small">سن: ${escapeHTML(p.age || "ثبت نشده")}</p>
+  <button class="danger" onclick="deletePerson(${p.id})">حذف</button>
+ </div>
+ `).join("");
+}
+
+function deletePerson(id){
+ if(!confirm("این فرد و اطلاعات چهره‌اش حذف شود؟")) return;
+
+ people=people.filter(p=>p.id!==id);
+ saveData();
+ renderPeople();
+}
+
+function renderHistory(){
+ const box=document.getElementById("historyList");
+
+ if(!history.length){
+  box.innerHTML="<p>تاریخچه خالی است.</p>";
+  return;
+ }
+
+ box.innerHTML=history.map(h=>`
+ <div class="record">
+  <strong>${escapeHTML(h.name)}</strong>
+  <p class="small">${escapeHTML(h.time)}</p>
+ </div>
+ `).join("");
+}
+
+function clearHistory(){
+ if(!confirm("تاریخچه پاک شود؟")) return;
+ history=[];
+ saveData();
+ renderHistory();
+}
+
+function exportHistory(){
+ const blob=new Blob(
+  [JSON.stringify(history,null,2)],
+  {type:"application/json"}
+ );
+
+ const url=URL.createObjectURL(blob);
+ const a=document.createElement("a");
+ a.href=url;
+ a.download="face-id-history.json";
+ a.click();
+ URL.revokeObjectURL(url);
+}
+
+function clearAll(){
+ if(!confirm("تمام افراد و تاریخچه حذف شوند؟")) return;
+
+ people=[];
+ history=[];
+ saveData();
+ renderPeople();
+ renderHistory();
+ document.getElementById("result").textContent=
+ "اطلاعات پاک شدند.";
+}
+
+function escapeHTML(value){
+ return String(value).replace(/[&<>"']/g,c=>({
+  "&":"&amp;","<":"&lt;",">":"&gt;",
+  '"':"&quot;","'":"&#39;"
+ })[c]);
+}
+
+renderPeople();
+renderHistory();
+loadModels();
+</script>
+</body>
+</html>
